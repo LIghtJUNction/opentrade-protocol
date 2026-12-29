@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "opentrade-protocol"
+version = "1.0.0"
+description = "Universal Strictly-Causal Trading Model I/O Protocol, Risk Projection Standard & Broker Interfaces"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [{ name = "LIghtJUNction" }]
+keywords = ["trading", "protocol", "quant", "causal", "rl", "risk-management", "standard"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Financial and Insurance Industry",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Office/Business :: Financial :: Investment",
+]
+dependencies = [
+    "numpy>=1.24",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7.4"]
+
+[project.scripts]
+opentrade-verify = "opentrade_protocol.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/LIghtJUNction/opentrade-protocol"
+Repository = "https://github.com/LIghtJUNction/opentrade-protocol"
+Issues = "https://github.com/LIghtJUNction/opentrade-protocol/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
