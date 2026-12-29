@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "opentrade-protocol"
-version = "1.0.0"
-description = "Universal Strictly-Causal Trading Model I/O Protocol, Risk Projection Standard & Broker Interfaces"
+version = "1.1.0"
+description = "Universal Full-Duplex Strictly-Causal Trading Protocol, Risk Projection Standard & Broker Interfaces"
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"

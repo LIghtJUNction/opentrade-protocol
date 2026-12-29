@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Sequence, Tuple
 
 import numpy as np
 
+from .duplex import DuplexChannel, FullDuplexPolicyModel, FullDuplexSession, StreamEnvelope
 from .interfaces import CausalBarFeed, CausalPolicyModel
 from .risk import RiskProjector
 from .schema import (
@@ -151,5 +153,91 @@ def verify_policy_compliance(
         tested_universes=tuple(universes),
         max_future_corruption_diff=max_corr_diff,
         checks=checks,
+        errors=errors,
+    )
+
+
+@dataclass(frozen=True)
+class DuplexComplianceReport:
+    """Result of verifying true full-duplex simultaneous I/O & causal clock fencing."""
+
+    model_id: str
+    passed: bool
+    ingress_count: int
+    egress_count: int
+    overlapped_io: bool
+    wire_roundtrip_ok: bool
+    errors: List[str] = field(default_factory=list)
+
+
+def verify_duplex_compliance(
+    model: FullDuplexPolicyModel,
+    *,
+    n_steps: int = 8,
+    n_assets: int = 6,
+    lookback: int = 8,
+    step_delay_s: float = 0.002,
+    seed: int = 77,
+) -> DuplexComplianceReport:
+    """Verify simultaneous full-duplex I/O, causal clock fencing, and NDJSON wire framing."""
+    errors: List[str] = []
+    syms, ts_ms, mkt, mask, valid, glob, close, specs = _make_synthetic_feed_arrays(
+        lookback + n_steps + 4, n_assets, seed
+    )
+    feed = CausalBarFeed(
+        symbols=syms, ts_ms=ts_ms, market_features=mkt, feature_mask=mask,
+        asset_valid=valid, global_ctx=glob, close_prices=close,
+        specs=specs, lookback=lookback, start_idx=lookback,
+    )
+    session = FullDuplexSession(model, specs=specs)
+
+    async def _driver(ch: DuplexChannel) -> None:
+        try:
+            for step in range(n_steps):
+                acct = AccountSnapshot(
+                    ts_ms=feed.current_ts_ms(), equity=1000.0,
+                    wallet_balance=1000.0, available_balance=1000.0, day_start_equity=1000.0,
+                )
+                obs = feed.build_observation(acct)
+                await ch.push_ingress("observation", obs.decision_ts_ms, observation=obs, account=acct)
+                if step == n_steps // 2:
+                    await ch.push_ingress("control", obs.decision_ts_ms, data={"cmd": "ping"})
+                await asyncio.sleep(step_delay_s)
+                feed.advance()
+        finally:
+            await ch.close_ingress()
+
+    wire_ok = True
+    try:
+        stats = asyncio.run(session.run(_driver))
+        if not stats.overlapped_io:
+            errors.append("Egress did not overlap concurrently with active ingress streaming")
+        if stats.egress_count == 0:
+            errors.append("Model emitted zero egress events")
+        for ev, _, _ in session.projected_batches:
+            env = ev.to_envelope()
+            rt = StreamEnvelope.from_ndjson(env.to_ndjson())
+            if rt.seq != env.seq or rt.kind != env.kind or rt.ts_ms != env.ts_ms or rt.direction != "out":
+                wire_ok = False
+                errors.append(f"NDJSON wire roundtrip mismatch on seq={env.seq}")
+    except Exception as exc:
+        return DuplexComplianceReport(
+            model_id=getattr(model, "model_id", type(model).__name__),
+            passed=False,
+            ingress_count=0,
+            egress_count=0,
+            overlapped_io=False,
+            wire_roundtrip_ok=False,
+            errors=[f"{type(exc).__name__}: {exc}"],
+        )
+
+    passed = (len(errors) == 0) and stats.overlapped_io and wire_ok
+    return DuplexComplianceReport(
+        model_id=getattr(model, "model_id", type(model).__name__),
+        passed=passed,
+        ingress_count=stats.ingress_count,
+        egress_count=stats.egress_count,
+        overlapped_io=stats.overlapped_io,
+        wire_roundtrip_ok=wire_ok,
         errors=errors,
     )

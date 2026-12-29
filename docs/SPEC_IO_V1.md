@@ -73,3 +73,29 @@ Any compliant feed or policy model MUST pass:
    $$\max |f(X_{\le t}, X_{>t}) - f(X_{\le t}, \tilde{X}_{>t})| = 0.0$$
 2. **Arbitrary-N Compliance**: A universal policy MUST produce valid, finite `PolicyDecision` outputs across varying universe sizes (e.g., $N \in \{2, 5, 17\}$) and masked/invalid assets.
 3. **Immutability & Leakage Guard**: Attempting to construct a `CausalObservation` with `max(bar_close_ts_ms) > decision_ts_ms` MUST raise `CausalLeakageError`, and mutating observation arrays MUST fail.
+
+---
+
+## 6. Full-Duplex Bidirectional Streaming Extension (`opentrade-duplex-v1.1`)
+
+To support continuous, non-blocking simultaneous input and output (e.g., streaming ticks/fills/account updates into a model while asynchronously emitting portfolio updates, cancel intents, or heartbeats), OpenTrade defines a **Full-Duplex Bidirectional Protocol** over two independent asynchronous channels (`ingress` and `egress`):
+
+### 6.1 Wire Framing (`StreamEnvelope` — NDJSON / WebSocket / IPC)
+Every frame on either direction uses a self-describing JSON envelope:
+
+```json
+{"protocol_version":"opentrade-duplex-v1.1","seq":0,"direction":"in","kind":"observation","ts_ms":1700000000000,"payload":{...}}
+{"protocol_version":"opentrade-duplex-v1.1","seq":0,"direction":"out","kind":"decision","ts_ms":1700000000000,"payload":{...}}
+```
+
+- **Inbound (`direction="in"`) kinds**: `observation`, `fill`, `account`, `control` (`ping`, `halt`).
+- **Outbound (`direction="out"`) kinds**: `decision`, `cancel`, `heartbeat`.
+
+### 6.2 Concurrent Causality & Full-Duplex Invariants
+1. **True Simultaneous I/O**: `ingress` (`feed/broker -> model`) and `egress` (`model -> risk/broker`) MUST operate on independent bounded queues/streams so inbound events never block on model inference and outbound emissions never wait for a half-duplex request turn.
+2. **Causal Clock Fence**: Under concurrent async streaming, `DuplexChannel` MUST enforce:
+   - Monotonic ingress timestamps (`ts_ms >= latest_ingress_ts_ms`), and
+   - Outbound decision fence: `decision.decision_ts_ms <= latest_ingress_ts_ms` (raising `CausalLeakageError` otherwise).
+3. **Backward Compatibility**: Synchronous `CausalPolicyModel` implementations integrate seamlessly via `HalfDuplexAdapter(policy)`, while native async models implement `FullDuplexPolicyModel.run_duplex(channel)` with independent reader/writer tasks.
+4. **Automated Full-Duplex Verification**: `verify_duplex_compliance(model)` proves overlapping ingress/egress wall-clock execution (`min(egress_ns) < max(ingress_ns)`), causal clock fencing, and lossless NDJSON wire round-trip framing.
+

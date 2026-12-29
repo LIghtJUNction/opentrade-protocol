@@ -1,64 +1,47 @@
-# OpenTrade Protocol (`opentrade-io-v1.0`)
+# OpenTrade Protocol (`opentrade-io-v1.0` / `opentrade-duplex-v1.1`)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10+-blue.svg)](pyproject.toml)
+[![Full-Duplex Async](https://img.shields.io/badge/Mode-Full--Duplex%20Streaming-brightgreen.svg)](docs/SPEC_IO_V1.md)
 [![Zero ML Framework Lock-in](https://img.shields.io/badge/Dependencies-NumPy%20Only-orange.svg)](pyproject.toml)
 
-**OpenTrade Protocol** is a lightweight, exchange-agnostic, framework-agnostic **Universal Strictly-Causal Trading Model I/O Standard** (`opentrade-io-v1.0`).
+**OpenTrade Protocol** is a lightweight, **full-duplex**, exchange-agnostic, framework-agnostic **Universal Strictly-Causal Trading Protocol** (`opentrade-io-v1.0` + `opentrade-duplex-v1.1`).
 
-It defines **only the open protocol, data contracts, risk-projection guardrails, broker/feed interfaces, and automated compliance verifiers** — intentionally containing **zero proprietary trading models, zero alpha formulas, and zero ML framework lock-in** (pure `numpy` only). Plug in any model written in PyTorch, JAX, NumPy, ONNX, Rust, or rule-based logic.
+It defines **only the open protocol, full-duplex bidirectional streaming channels, data contracts, risk-projection guardrails, broker/feed interfaces, and automated compliance verifiers** — intentionally containing **zero proprietary trading models, zero alpha formulas, and zero ML framework lock-in** (Python stdlib `asyncio` + `numpy` only). Plug in any model written in PyTorch, JAX, NumPy, ONNX, Rust, or rule-based logic.
 
 ---
 
 ## Core Design Laws
 
-1. **Universal Model I/O Contract (`CausalObservation -> PolicyDecision`)**:
-   - **Asset-class agnostic**: Crypto Perpetuals/Spot, Equities, FX, Commodities.
-   - **Arbitrary-N & Timeframe agnostic**: Works identically for any universe size $N \ge 1$ and any bar cadence (`1m`..`1d`).
-   - **Explicit Missingness**: Mandatory `feature_mask` tensor (`False` for missing/stale data); missing observations are **never** disguised as real zeros.
-2. **Provable Zero-Lookahead Causality**:
-   - Every `CausalObservation` enforces `max(bar_close_ts_ms) <= decision_ts_ms` at construction time (raising `CausalLeakageError` immediately on any violation) and freezes all NumPy buffers read-only.
-   - `CausalBarFeed` advances strictly monotonically via `advance()` and physically prevents future slicing.
-   - Built-in `verify_feed_zero_lookahead()` & `verify_policy_compliance()` run automated **Adversarial Future-Corruption Checks** (`max_abs_diff == 0.0`).
-3. **Strict Separation of Model & Execution Risk (`RiskProjector`)**:
-   - Models express **target portfolio weights** and **execution/protection preferences** (`PolicyDecision`), never raw exchange quantities or hardcoded leverage overrides.
-   - `RiskProjector` projects downward or skips to enforce verified exchange filters (`tick_size`, `step_size`, `min_notional`), **strict `ROUND_FLOOR` (zero upsizing)**, free-margin buffers, gross/net caps, daily drawdown halts, and **two-step reversal safety** (always flattens before reversing), producing a full `ProjectionAudit` trail.
-4. **Standardized Feed & Broker Interfaces**:
-   - `CausalPolicyModel`, `MarketFeed`, and `Broker` ABCs decouple research, simulation, paper trading, and live execution behind one contract.
+1. **True Full-Duplex Bidirectional Streaming (`opentrade-duplex-v1.1`)**:
+   - **Simultaneous Input & Output**: Independent bounded async `ingress` (`observation / fill / account / control`) and `egress` (`decision / cancel / heartbeat`) channels run concurrently with zero half-duplex request-response blocking.
+   - **Causal Clock Fence**: Even under concurrent async I/O, every emitted decision MUST satisfy `decision_ts_ms <= latest_observed_ingress_ts_ms` (raising `CausalLeakageError` otherwise).
+   - **Language-Agnostic Wire Framing**: NDJSON `StreamEnvelope` (`to_ndjson` / `from_ndjson`) works across stdio, Unix sockets, TCP, gRPC, or WebSockets.
+2. **Universal Model I/O Contract (`CausalObservation -> PolicyDecision`)**:
+   - **Asset-class, Timeframe & Arbitrary-N agnostic**: Crypto Perps/Spot, Equities, FX, Commodities; `1m`..`1d`; any $N \ge 1$.
+   - **Explicit Missingness**: Mandatory `feature_mask` (`False` for missing/stale data); missing observations are **never** disguised as real zeros.
+3. **Provable Zero-Lookahead Causality**:
+   - `CausalObservation` enforces `max(bar_close_ts_ms) <= decision_ts_ms` (`CausalLeakageError`) and freezes arrays read-only.
+   - Built-in `verify_policy_compliance()`, `verify_duplex_compliance()`, and `verify_feed_zero_lookahead()` verify overlapping full-duplex I/O and `0.00e+00` adversarial future-corruption invariance.
+4. **Strict Separation of Model & Execution Risk (`RiskProjector`)**:
+   - Models output desired target weights & execution preferences; `RiskProjector` projects strictly downward or skips (`ROUND_FLOOR`, zero upsizing, free-margin buffer, gross/net caps, daily DD halt, two-step reversal safety).
 
 ---
 
-## Architecture
+## Full-Duplex Architecture
 
 ```text
-Historical Bars (<= t) / Live Market Feed
-                │
-                ▼
-┌──────────────────────────────────────────────────────────┐
-│  MarketFeed / CausalBarFeed                              │
-│  • Hard guard: max(bar_close_ts_ms) <= decision_ts_ms    │
-│  • Explicit feature_mask, read-only frozen arrays        │
-└───────────────────────────┬──────────────────────────────┘
-                            │ CausalObservation (opentrade-io-v1.0)
-                            ▼
-┌──────────────────────────────────────────────────────────┐
-│  CausalPolicyModel.act(obs) -> PolicyDecision            │
-│  • Bring your own model (PyTorch / JAX / NumPy / ONNX)   │
-│  • Arbitrary-N target_weights, order_style, SL/TP        │
-└───────────────────────────┬──────────────────────────────┘
-                            │ PolicyDecision (opentrade-io-v1.0)
-                            ▼
-┌──────────────────────────────────────────────────────────┐
-│  RiskProjector (Exchange-Agnostic Guardrails)            │
-│  • Strict ROUND_FLOOR (zero upsizing), margin buffer     │
-│  • Gross/Net caps, daily DD halt, two-step reversal      │
-└───────────────────────────┬──────────────────────────────┘
-                            │ List[OrderIntent] + List[ProjectionAudit]
-                            ▼
-┌──────────────────────────────────────────────────────────┐
-│  Broker (Sim / Paper / Exchange Adapter)                 │
-│  • submit_order, cancel_order, query_order, SL/TP verify │
-└──────────────────────────────────────────────────────────┘
+          Ingress Stream (direction="in", async & non-blocking)
+          [observation | fill | account | control]
+   ───────────────────────────────────────────────────────────────►
+┌─────────────────────────────┐      ┌──────────────────────────────┐
+│  MarketFeed / Broker Feed   │      │  FullDuplexPolicyModel       │
+│  + RiskProjector Consumer   │      │  • Concurrent reader/writer  │
+│  (ROUND_FLOOR, 2-step rev)  │      │  • Bring ANY model/framework │
+└─────────────────────────────┘      └──────────────────────────────┘
+   ◄───────────────────────────────────────────────────────────────
+          Egress Stream (direction="out", async & simultaneous)
+          [decision | cancel | heartbeat]  + Causal Clock Fence
 ```
 
 ---
@@ -68,42 +51,62 @@ Historical Bars (<= t) / Live Market Feed
 ```bash
 pip install -e ".[dev]"
 
-# 1. Run built-in protocol & compliance self-check
+# 1. Run built-in sync + full-duplex protocol self-check
 opentrade-verify
 
-# 2. Run full test suite
+# 2. Run full test suite (schema, risk, zero-lookahead, full-duplex concurrency)
 python -m unittest discover -s tests -p "test_*.py" -v
 
-# 3. Run minimal custom-policy stub example
-python examples/minimal_policy_stub.py
+# 3. Run native full-duplex simultaneous I/O example
+python examples/full_duplex_stub.py
 ```
 
-### Implement Your Own Model (Any Framework)
+### Implement a Native Full-Duplex Model (Simultaneous Input & Output)
 
 ```python
-import numpy as np
+import asyncio
 from opentrade_protocol import (
-    CausalObservation,
-    CausalPolicyModel,
+    DuplexChannel,
+    FullDuplexPolicyModel,
     PolicyDecision,
-    verify_policy_compliance,
+    verify_duplex_compliance,
 )
 
-class MyModel(CausalPolicyModel):
-    model_id = "my_custom_model"
+class MyFullDuplexModel(FullDuplexPolicyModel):
+    model_id = "my_duplex_model"
 
-    def act(self, obs: CausalObservation) -> PolicyDecision:
-        # Read strictly causal history <= obs.decision_ts_ms
-        # obs.market_seq: (L, N, F_m), obs.feature_mask: (L, N, F_m)
-        return PolicyDecision.flat(obs, model_id=self.model_id)
+    async def run_duplex(self, channel: DuplexChannel) -> None:
+        latest_obs = None
+        done = asyncio.Event()
+        ready = asyncio.Event()
 
-report = verify_policy_compliance(MyModel())
-assert report.passed
+        async def reader() -> None:
+            nonlocal latest_obs
+            async for ev in channel.iter_ingress():
+                if ev.kind == "observation" and ev.observation is not None:
+                    latest_obs = ev.observation
+                    ready.set()
+            done.set()
+
+        async def writer() -> None:
+            await ready.wait()
+            while not done.is_set():
+                dec = PolicyDecision.flat(latest_obs, model_id=self.model_id)
+                await channel.emit_egress("decision", dec.decision_ts_ms, decision=dec)
+                await asyncio.sleep(0.002)
+
+        try:
+            await asyncio.gather(reader(), writer())
+        finally:
+            await channel.close_egress()
+
+report = verify_duplex_compliance(MyFullDuplexModel())
+assert report.passed and report.overlapped_io
 ```
 
 ---
 
 ## Specification & Documentation
 
-- Formal Protocol Specification: [docs/SPEC_IO_V1.md](docs/SPEC_IO_V1.md)
+- Formal Protocol Specification (Sync + Full-Duplex v1.1): [docs/SPEC_IO_V1.md](docs/SPEC_IO_V1.md)
 - License: [MIT](LICENSE)
